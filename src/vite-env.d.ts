@@ -19,6 +19,7 @@ declare module '@/lib/noise/jieba-glue.js' {
     cut_for_search?(text: string, hmm?: boolean): string[];
     tag?(text: string, hmm?: boolean): Array<{ word?: string; tag?: string; flag?: string } | string>;
     add_word(word: string, freq?: number, tag?: string): void;
+    reset(): void;
   };
   export default Jieba;
 }

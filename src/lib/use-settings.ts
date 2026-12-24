@@ -11,6 +11,7 @@ import {
   emptyTastePrefs,
 } from './storage';
 import { MENU_ITEMS } from './defaults';
+import { NOISE_CATS_OFF_KEY, SEGMENT_WORDS_KEY } from './types';
 import type { FilterMode, SettingsValues, TastePrefs, LexiconData } from './types';
 import { getActiveLexicon, saveLexicon, defaultLexicon } from './noise/lexicon';
 
@@ -63,6 +64,16 @@ export function useSettings() {
     setValues(prev => ({ ...prev, menu_customBlockUsers: users }));
   }, []);
 
+  const setSegmentWords = useCallback(async (words: string[]) => {
+    await setSetting(SEGMENT_WORDS_KEY, words);
+    setValues(prev => ({ ...prev, [SEGMENT_WORDS_KEY]: words }));
+  }, []);
+
+  const setCatsOff = useCallback(async (ids: string[]) => {
+    await setSetting(NOISE_CATS_OFF_KEY, ids);
+    setValues(prev => ({ ...prev, [NOISE_CATS_OFF_KEY]: ids }));
+  }, []);
+
   const updateTaste = useCallback(async (next: TastePrefs) => {
     await saveTastePrefs(next);
     setTaste(next);
@@ -89,6 +100,16 @@ export function useSettings() {
     [values],
   );
 
+  const segmentWords = useMemo(
+    () => (Array.isArray(values[SEGMENT_WORDS_KEY]) ? values[SEGMENT_WORDS_KEY] as string[] : []),
+    [values],
+  );
+
+  const catsOff = useMemo(
+    () => (Array.isArray(values[NOISE_CATS_OFF_KEY]) ? values[NOISE_CATS_OFF_KEY] as string[] : []),
+    [values],
+  );
+
   const exportText = useCallback(() => JSON.stringify(snapshotSettings(), null, 2), [values, lexicon, taste]);
 
   const importText = useCallback(async (text: string) => {
@@ -111,11 +132,15 @@ export function useSettings() {
     lexicon,
     taste,
     users,
+    segmentWords,
+    catsOff,
     items: MENU_ITEMS,
     setBool,
     setNumber,
     setFilter,
     setUsers,
+    setSegmentWords,
+    setCatsOff,
     updateTaste,
     resetTaste,
     updateLexicon,

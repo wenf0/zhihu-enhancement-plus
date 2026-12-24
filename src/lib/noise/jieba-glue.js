@@ -410,6 +410,11 @@ function initSync(module) {
     return __wbg_finalize_init(instance, module);
 }
 
+/** 丢掉当前实例，下次 initSync 得到只含自带词典的新实例。结巴没有删词接口。 */
+function reset() {
+    wasm = undefined;
+}
+
 async function __wbg_init(module_or_path) {
     if (wasm !== undefined) return wasm;
 
@@ -439,7 +444,7 @@ async function __wbg_init(module_or_path) {
 }
 
 
-    return { cut: cut, cut_for_search: cut_for_search, tag: tag, add_word: add_word, initSync: initSync, init: __wbg_init };
+    return { cut: cut, cut_for_search: cut_for_search, tag: tag, add_word: add_word, reset: reset, initSync: initSync, init: __wbg_init };
 })();
 
 export default ZhihuPlusJiebaWasm;

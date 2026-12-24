@@ -6,11 +6,6 @@ function cleanWord(raw: unknown) {
   return String(raw || '').replace(/\s+/g, '').trim();
 }
 
-function clampLevel(n: unknown) {
-  const v = Math.floor(Number(n) || 1);
-  return Math.max(1, Math.min(3, v));
-}
-
 function clampC(n: unknown) {
   const v = Math.floor(Number(n) || 0);
   return Math.max(0, Math.min(100, v));
@@ -67,7 +62,6 @@ export function normalizeLexiconCat(raw: unknown, fallbackId?: string): LexiconC
   return {
     id,
     name,
-    level: clampLevel(row.level),
     c: clampC(row.c),
     words: normalizeWordMap(row.words),
     excludes: normalizeWordList(row.excludes),
@@ -215,7 +209,6 @@ export function parseLexiconImport(
     base.cats[id] = {
       id,
       name: cat.name || cur.name,
-      level: cat.level || cur.level,
       c: typeof cat.c === 'number' ? cat.c : cur.c,
       words: mergeWordMaps(cur.words, cat.words),
       excludes: mergeWordLists(cur.excludes, cat.excludes),

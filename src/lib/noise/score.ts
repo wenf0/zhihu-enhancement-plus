@@ -1,25 +1,20 @@
 // @ts-nocheck
 import { runtime } from '../content/state';
-import { NOISE_WEIGHTS, NOISE_HIDE, NOISE_DEMOTE } from './const';
+import { NOISE_WEIGHTS, NOISE_HIDE, NOISE_DEMOTE, NOISE_EVIDENCE_SPAN, COMMON_TITLE_WORDS } from './const';
 import { getActiveLexicon } from './lexicon';
-import { menuValue } from '../storage';
-import { tasteDelta, tasteScorePrefs, TASTE_LEARNED_MIN } from './taste';
+import { noiseCatsOff } from '../storage';
+import { tasteDelta, tasteScorePrefs, tasteEvidence, markedEvidence, refreshLearnedWords, TASTE_LEARNED_MIN } from './taste';
 import {
-    noiseHas, noiseTokenSet, jiebaTagTokens, canLearnJiebaToken, cutNoiseTokens, syncJiebaUserDict,
-    jiebaTokenCache, jiebaSetCache, jiebaTagCache
+    noiseHas, noiseTokenSet, jiebaTagTokens, canLearnJiebaToken, cutNoiseTokens, syncJiebaUserDict
 } from './jieba';
 
 export function compileNoiseIndex() {
     if (runtime.noiseIndex) return runtime.noiseIndex;
     const lex = getActiveLexicon();
-    const enabled = {
-        1: menuValue('menu_noiseL1') !== false,
-        2: menuValue('menu_noiseL2') !== false,
-        3: !!menuValue('menu_noiseL3')
-    };
+    const off = noiseCatsOff();
     const cats = [];
     for (const cat of Object.keys(lex.cats).map(id => lex.cats[id])) {
-        if (!enabled[cat.level]) continue;
+        if (off.has(cat.id)) continue;
         const words = Object.keys(cat.words).map(k => ({
             k: k.toLowerCase(),
             w: cat.words[k],
@@ -28,7 +23,6 @@ export function compileNoiseIndex() {
         cats.push({
             id: cat.id,
             name: cat.name,
-            level: cat.level,
             c: cat.c,
             excludes: (cat.excludes || []).map(x => x.toLowerCase()),
             words
@@ -70,9 +64,7 @@ export function compileNoiseIndex() {
         lookupValue,
         maxTermLen
     };
-    jiebaTokenCache.clear();
-    jiebaSetCache.clear();
-    jiebaTagCache.clear();
+    refreshLearnedWords();
     syncJiebaUserDict();
     return runtime.noiseIndex;
 }
@@ -82,7 +74,7 @@ export function scoreText(raw) {
         return {
             final: 0, K: 0, C: 0, E: 0, S: 0, B: 0, V: 0, kRaw: 0,
             hits: { words: [], cats: [], emotion: [], controversy: [], clickbait: [], value: [], learned: [] },
-            winningCat: '', winningCatId: '', exclude: '', cFallback: false
+            winningCat: '', winningCatId: '', exclude: ''
         };
     }
     const text = String(raw).toLowerCase();
@@ -90,7 +82,11 @@ export function scoreText(raw) {
     const prefs = tasteScorePrefs();
     const tokenSet = noiseTokenSet(text);
     const has = term => noiseHas(text, term, tokenSet);
-    let kRaw = 0;
+    /** 同一个词可能同时属于几个分类，只按最大的一份计。 */
+    const evidence = Object.create(null);
+    const addEvidence = (word, w) => {
+        if (w > (evidence[word] || 0)) evidence[word] = w;
+    };
     let bestC = 0;
     let winningCat = '';
     let winningCatId = '';
@@ -100,14 +96,12 @@ export function scoreText(raw) {
 
     for (const cat of idx.cats) {
         let longHits = 0;
-        let catW = 0;
         const local = [];
         for (const item of cat.words) {
             if (item.len < 2) continue;
             if (has(item.k)) {
                 longHits += 1;
-                const w = Math.max(0, item.w + (prefs ? tasteDelta(prefs.words, item.k) : 0));
-                catW += w;
+                const w = tasteEvidence(prefs, cat.id, item.k, item.w);
                 local.push({ word: item.k, w, cat: cat.name, source: 'cat' });
             }
         }
@@ -115,14 +109,16 @@ export function scoreText(raw) {
             for (const item of cat.words) {
                 if (item.len >= 2) continue;
                 if (has(item.k)) {
-                    const w = Math.max(0, item.w * 0.35 + (prefs ? tasteDelta(prefs.words, item.k) : 0));
-                    catW += w;
+                    const w = tasteEvidence(prefs, cat.id, item.k, item.w * 0.35);
                     local.push({ word: item.k, w, cat: cat.name, source: 'char' });
                 }
             }
             let c = cat.c + (prefs ? tasteDelta(prefs.cats, cat.id) : 0);
             const hitEx = cat.excludes.find(ex => has(ex)) || '';
-            if (hitEx) c *= 0.35;
+            if (hitEx) {
+                c *= 0.35;
+                for (const item of local) item.w *= 0.35;
+            }
             c = Math.max(0, c);
             if (c > bestC) {
                 bestC = c;
@@ -130,9 +126,9 @@ export function scoreText(raw) {
                 winningCatId = cat.id || '';
                 exclude = hitEx;
             }
-            kRaw += catW;
+            for (const item of local) addEvidence(item.word, item.w);
             wordHits.push(...local);
-            catHits.push({ word: cat.name, w: c, level: cat.level, exclude: hitEx });
+            catHits.push({ word: cat.name, w: c, exclude: hitEx });
         }
     }
 
@@ -142,14 +138,19 @@ export function scoreText(raw) {
             const item = prefs.learned[word];
             if (!item || !has(word)) continue;
             if ((item.like || 0) + (item.dislike || 0) < TASTE_LEARNED_MIN) continue;
-            const d = Number(item.delta) || 0;
+            const d = markedEvidence(prefs, word, Number(item.delta) || 0);
             if (!d) continue;
             learnedHits.push({ word, w: d, cat: '口味新词', source: 'learned' });
-            if (d > 0) kRaw += d;
+            if (d > 0) addEvidence(word.toLowerCase(), d);
         }
     }
 
-    const K = 100 * (1 - Math.exp(-kRaw / 20));
+    // 「直播带货」命中时，里面的「带货」不再重复计
+    const evidenceWords = Object.keys(evidence);
+    const kRaw = evidenceWords
+        .filter(word => !evidenceWords.some(other => other !== word && other.includes(word) && evidence[other] >= evidence[word]))
+        .reduce((sum, word) => sum + evidence[word], 0);
+    const K = 100 * (1 - Math.exp(-kRaw / NOISE_EVIDENCE_SPAN));
 
     const emotion = [];
     let eSum = 0;
@@ -196,18 +197,12 @@ export function scoreText(raw) {
     }
     V = Math.min(50, V);
 
-    const cFallback = kRaw === 0 && E + B >= 16;
-    if (cFallback) {
-        bestC = Math.max(bestC, 42);
-        if (!catHits.length) catHits.push({ word: '情绪保底', w: bestC });
-    }
-
     const noise = NOISE_WEIGHTS.k * K + NOISE_WEIGHTS.c * bestC + NOISE_WEIGHTS.e * E + NOISE_WEIGHTS.s * S + NOISE_WEIGHTS.b * B;
     const final = Math.max(0, Math.min(100, noise - NOISE_WEIGHTS.v * V));
     return {
         final, K, C: bestC, E, S, B, V, kRaw,
         hits: { words: wordHits, cats: catHits, emotion, controversy, clickbait, value, learned: learnedHits },
-        winningCat, winningCatId, exclude, cFallback
+        winningCat, winningCatId, exclude
     };
 }
 
@@ -218,12 +213,6 @@ export function scoreFeedNoise(title, body) {
     return { final, titleScore, bodyScore };
 }
 
-export function noiseVerdict(score) {
-    if (score >= NOISE_HIDE) return { id: 'hide', name: '会隐藏' };
-    if (score >= NOISE_DEMOTE) return { id: 'demote', name: '会降权' };
-    return { id: 'keep', name: '会保留' };
-}
-
 export function noiseTint(score) {
     const s = Math.max(0, Math.min(100, Number(score) || 0));
     if (s <= NOISE_DEMOTE) return (s / NOISE_DEMOTE) * 0.38;
@@ -231,7 +220,14 @@ export function noiseTint(score) {
     return 0.7 + (s - NOISE_HIDE) / (100 - NOISE_HIDE) * 0.3;
 }
 
+/** 标题说的才是主题。标题里没有可记的词，才看摘要。 */
 export function collectTasteSignals(title, body) {
+    const fromTitle = collectSignals(title, '');
+    const found = fromTitle.noiseWords.length + fromTitle.valueWords.length + fromTitle.learned.length;
+    return found || !body ? fromTitle : collectSignals(title, body);
+}
+
+function collectSignals(title, body) {
     const idx = compileNoiseIndex();
     const titleText = String(title || '').toLowerCase();
     const bodyText = String(body || '').toLowerCase();
@@ -285,6 +281,7 @@ export function collectTasteSignals(title, body) {
     for (const word of candidates) {
         if (idx.lookupNoise && idx.lookupNoise[word]) continue;
         if (idx.lookupValue && idx.lookupValue[word]) continue;
+        if (COMMON_TITLE_WORDS.has(word)) continue;
         learned.add(word);
         if (titleSet && titleSet.has(word)) titleWords.add(word);
     }

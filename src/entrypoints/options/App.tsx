@@ -17,9 +17,8 @@ import {
 import {
   APPEARANCE_KEYS,
   BLOCK_TYPE_KEYS,
-  FILTER_TOGGLE_KEYS,
+  FEEDBACK_KEYS,
   MENU_ITEMS,
-  NOISE_LEVEL_KEYS,
   READING_KEYS,
 } from '@/lib/defaults';
 import { type FilterMode, type TasteEntry, type TastePrefs } from '@/lib/types';
@@ -34,6 +33,8 @@ import {
 } from '@/lib/taste-io';
 import { buildCategoryDislikeStats, hasCategoryDislikeSignal, type CategoryDislikeStat } from '@/lib/taste-stats';
 import { LexiconPane } from './LexiconPane';
+import { TopicPicker } from './TopicPicker';
+import { Welcome } from './Welcome';
 
 /** 与 src/lib/noise/taste.ts 的 TASTE_LEARNED_RANGE 保持一致 */
 const LEARNED_DELTA_RANGE = [-8, 12] as const;
@@ -184,12 +185,16 @@ function LearnedWordTags({
   );
 }
 
-function UserTags({
-  users,
+function NameTags({
+  names,
+  empty,
+  editLabel,
   onRename,
   onDelete,
 }: {
-  users: string[];
+  names: string[];
+  empty: string;
+  editLabel: string;
   onRename: (from: string, to: string) => void;
   onDelete: (name: string) => void;
 }) {
@@ -201,8 +206,8 @@ function UserTags({
   }, [editing]);
 
   useEffect(() => {
-    if (editing && !users.includes(editing)) setEditing(null);
-  }, [users, editing]);
+    if (editing && !names.includes(editing)) setEditing(null);
+  }, [names, editing]);
 
   const commitRename = () => {
     if (!editing) return;
@@ -216,13 +221,13 @@ function UserTags({
     setEditing(next);
   };
 
-  if (!users.length) {
-    return <p className="text-sm text-zinc-500">还没有屏蔽用户。上方可添加用户名。</p>;
+  if (!names.length) {
+    return <p className="text-sm text-zinc-500">{empty}</p>;
   }
 
   return (
     <div className="flex flex-wrap gap-2">
-      {users.map(name => {
+      {names.map(name => {
         if (editing === name) {
           return (
             <div
@@ -241,7 +246,7 @@ function UserTags({
                   }
                   if (e.key === 'Escape') setEditing(null);
                 }}
-                aria-label="编辑用户名"
+                aria-label={editLabel}
               />
               <button
                 type="button"
@@ -317,11 +322,11 @@ function CategoryDislikeBars({ rows }: { rows: CategoryDislikeStat[] }) {
               return (
                 <div className="rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs shadow-sm">
                   <p className="font-medium text-zinc-900">{row.name}</p>
-                  <p className="mt-1 text-zinc-600">厌恶强度 {row.score}</p>
+                  <p className="mt-1 text-zinc-600">不想看的程度 {row.score}</p>
                   <p className="text-zinc-500">
-                    分类 {formatDelta(row.catDelta)} · 词 +{row.wordDelta} · L{row.level} · 基准 {row.c}
+                    话题 {formatDelta(row.catDelta)} · 词 +{row.wordDelta}
                   </p>
-                  <p className="text-zinc-500">踩 {row.dislike} · 赞 {row.like}</p>
+                  <p className="text-zinc-500">不感兴趣 {row.dislike} 次 · 喜欢 {row.like} 次</p>
                 </div>
               );
             }}
@@ -336,17 +341,26 @@ function CategoryDislikeBars({ rows }: { rows: CategoryDislikeStat[] }) {
 
 const SHORT_EXPAND_CHAR_OPTIONS = [200, 300, 450, 700, 1000];
 
-type Pane = 'appearance' | 'reading' | 'block' | 'filter' | 'users' | 'taste' | 'lexicon' | 'backup';
+type Pane = 'filter' | 'reading' | 'appearance' | 'data';
+type Advanced = 'taste' | 'lexicon' | 'segment';
 
 const NAV: Array<{ id: Pane; title: string; desc: string }> = [
-  { id: 'appearance', title: '外观', desc: '配色、侧栏、标签页' },
+  { id: 'filter', title: '过滤', desc: '不想看的话题、类型和用户' },
   { id: 'reading', title: '阅读', desc: '收起、时间、标签' },
-  { id: 'block', title: '屏蔽', desc: '视频、文章、盐选等' },
-  { id: 'filter', title: '过滤', desc: '噪音评分与档位' },
-  { id: 'users', title: '用户', desc: '屏蔽名单' },
-  { id: 'taste', title: '口味', desc: '喜欢 / 不感兴趣' },
-  { id: 'lexicon', title: '词库', desc: '分类词与权重' },
-  { id: 'backup', title: '备份', desc: '导入导出' },
+  { id: 'appearance', title: '外观', desc: '配色、侧栏、标签页' },
+  { id: 'data', title: '数据', desc: '备份、导入、恢复默认' },
+];
+
+const ADVANCED: Array<{ id: Advanced; title: string }> = [
+  { id: 'taste', title: '口味' },
+  { id: 'lexicon', title: '词库' },
+  { id: 'segment', title: '分词' },
+];
+
+const FILTER_MODES: Array<{ id: FilterMode; title: string; desc: string }> = [
+  { id: 'off', title: '只打分', desc: '只标出分数，信息流不变' },
+  { id: 'demote', title: '仅降权', desc: '变淡，但仍看得到' },
+  { id: 'hide', title: '隐藏', desc: '分数高的移出信息流，可随时恢复' },
 ];
 
 function ToggleList({ keys, values, setBool }: {
@@ -377,8 +391,11 @@ function ToggleList({ keys, values, setBool }: {
 
 export function App() {
   const settings = useSettings();
-  const [pane, setPane] = useState<Pane>('appearance');
+  const [pane, setPane] = useState<Pane>('filter');
+  const [advanced, setAdvanced] = useState<Advanced>('taste');
+  const [welcome, setWelcome] = useState(location.hash === '#welcome');
   const [userDraft, setUserDraft] = useState('');
+  const [segmentDraft, setSegmentDraft] = useState('');
   const [importDraft, setImportDraft] = useState('');
   const [notice, setNotice] = useState('');
   const [tasteDraft, setTasteDraft] = useState('');
@@ -402,6 +419,14 @@ export function App() {
     void settings.updateTaste(next);
   };
 
+  const addSegmentWords = () => {
+    const parsed = uniqueWords(parseWords(segmentDraft));
+    const added = parsed.filter(word => word.length >= 2);
+    if (added.length < parsed.length) setNotice('单个字不用添加，已跳过');
+    if (added.length) void settings.setSegmentWords(uniqueWords([...settings.segmentWords, ...added]));
+    setSegmentDraft('');
+  };
+
   useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => setNotice(''), 3200);
@@ -410,6 +435,20 @@ export function App() {
 
   if (!settings.ready) {
     return <div className="p-10 text-sm text-zinc-500">正在读取 chrome.storage…</div>;
+  }
+
+  if (welcome && settings.lexicon) {
+    return (
+      <Welcome
+        lexicon={settings.lexicon}
+        initialOff={settings.catsOff}
+        onSave={settings.setCatsOff}
+        onDone={() => {
+          history.replaceState(null, '', location.pathname);
+          setWelcome(false);
+        }}
+      />
+    );
   }
 
   const filter = (settings.values.menu_blockKeywords || 'off') as FilterMode;
@@ -447,7 +486,7 @@ export function App() {
         {notice && (
           <button
             type="button"
-            className="mb-4 block w-full rounded-xl bg-zinc-900 px-4 py-2 text-left text-sm text-white"
+            className="sticky top-4 z-10 mb-4 block w-full rounded-xl bg-zinc-900 px-4 py-2 text-left text-sm text-white"
             onClick={() => setNotice('')}
             title="点击关闭"
           >
@@ -486,230 +525,293 @@ export function App() {
           </section>
         )}
 
-        {pane === 'block' && (
-          <section className="space-y-4">
-            <h2 className="text-2xl font-semibold">屏蔽</h2>
-            <p className="text-sm text-zinc-500">按内容形态整类隐藏，与下方噪音打分过滤相互独立。</p>
-            <ToggleList keys={BLOCK_TYPE_KEYS} values={settings.values} setBool={settings.setBool} />
-          </section>
-        )}
-
         {pane === 'filter' && (
-          <section className="space-y-6">
-            <h2 className="text-2xl font-semibold">过滤</h2>
-            <ToggleList keys={FILTER_TOGGLE_KEYS} values={settings.values} setBool={settings.setBool} />
-            <Card>
-              <CardHeader>
-                <CardTitle>噪音过滤强度</CardTitle>
-                <CardDescription>只打分不改信息流；仅降权会变淡；隐藏会移出信息流。</CardDescription>
-              </CardHeader>
-              <CardContent className="flex gap-2">
-                {(['off', 'demote', 'hide'] as FilterMode[]).map(mode => (
-                  <Button key={mode} variant={filter === mode ? 'default' : 'outline'} onClick={() => void settings.setFilter(mode)}>
-                    {mode === 'off' ? '只打分' : mode === 'demote' ? '仅降权' : '隐藏'}
-                  </Button>
+          <section className="space-y-10">
+            <div className="space-y-4">
+              <h2 className="text-2xl font-semibold">过滤</h2>
+              <ToggleList keys={['menu_noiseScore']} values={settings.values} setBool={settings.setBool} />
+              <div className="grid gap-2 sm:grid-cols-3">
+                {FILTER_MODES.map(mode => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    aria-pressed={filter === mode.id}
+                    onClick={() => void settings.setFilter(mode.id)}
+                    className={`rounded-xl border px-4 py-3 text-left ${filter === mode.id ? 'border-zinc-900 bg-zinc-900 text-white' : 'border-zinc-200 bg-white hover:border-zinc-400'}`}
+                  >
+                    <span className="block text-sm font-semibold">{mode.title}</span>
+                    <span className={`mt-1 block text-xs ${filter === mode.id ? 'text-white/70' : 'text-zinc-500'}`}>{mode.desc}</span>
+                  </button>
                 ))}
-              </CardContent>
-            </Card>
-            <Card>
-              <CardHeader>
-                <CardTitle>噪音档位</CardTitle>
-                <CardDescription>L1 最狠，L3 最轻。</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <ToggleList keys={NOISE_LEVEL_KEYS} values={settings.values} setBool={settings.setBool} />
-              </CardContent>
-            </Card>
-          </section>
-        )}
-
-        {pane === 'users' && (
-          <section className="space-y-4">
-            <h2 className="text-2xl font-semibold">屏蔽用户</h2>
-            <Card>
-              <CardContent className="space-y-3">
-                <p className="text-sm text-zinc-500">共 {settings.users.length} 人 · 点击标签可改名或删除</p>
-                <div className="flex gap-2">
-                  <Input
-                    value={userDraft}
-                    onChange={e => setUserDraft(e.target.value)}
-                    placeholder="用户名，逗号分隔"
-                    onKeyDown={e => {
-                      if (e.key !== 'Enter') return;
-                      e.preventDefault();
+              </div>
+            </div>
+            {settings.lexicon && (
+              <div className="space-y-4">
+                <h3 className="text-lg font-semibold">不想看的话题</h3>
+                <TopicPicker
+                  lexicon={settings.lexicon}
+                  off={settings.catsOff}
+                  onChange={ids => void settings.setCatsOff(ids)}
+                />
+              </div>
+            )}
+            <div className="space-y-4">
+              <h3 className="text-lg font-semibold">信息流里的按钮</h3>
+              <ToggleList keys={FEEDBACK_KEYS} values={settings.values} setBool={settings.setBool} />
+            </div>
+            <div className="space-y-4">
+              <h3 className="text-lg font-semibold">直接隐藏的内容类型</h3>
+              <p className="text-sm text-zinc-500">不看分数，打开就整类隐藏。</p>
+              <ToggleList keys={BLOCK_TYPE_KEYS} values={settings.values} setBool={settings.setBool} />
+            </div>
+            <div className="space-y-4">
+              <h3 className="text-lg font-semibold">屏蔽用户</h3>
+              <ToggleList keys={['menu_blockUsers']} values={settings.values} setBool={settings.setBool} />
+              <Card>
+                <CardContent className="space-y-3">
+                  <p className="text-sm text-zinc-500">共 {settings.users.length} 人 · 点击标签可改名或删除</p>
+                  <div className="flex gap-2">
+                    <Input
+                      value={userDraft}
+                      onChange={e => setUserDraft(e.target.value)}
+                      placeholder="用户名，逗号分隔"
+                      onKeyDown={e => {
+                        if (e.key !== 'Enter') return;
+                        e.preventDefault();
+                        const added = uniqueWords(parseWords(userDraft));
+                        if (!added.length) return;
+                        void settings.setUsers(uniqueWords([...settings.users, ...added]));
+                        setUserDraft('');
+                      }}
+                    />
+                    <Button onClick={() => {
                       const added = uniqueWords(parseWords(userDraft));
                       if (!added.length) return;
                       void settings.setUsers(uniqueWords([...settings.users, ...added]));
                       setUserDraft('');
-                    }}
-                  />
-                  <Button onClick={() => {
-                    const added = uniqueWords(parseWords(userDraft));
-                    if (!added.length) return;
-                    void settings.setUsers(uniqueWords([...settings.users, ...added]));
-                    setUserDraft('');
-                  }}>添加</Button>
-                </div>
-              </CardContent>
-            </Card>
-            <UserTags
-              users={settings.users}
-              onRename={(from, to) => {
-                const next = settings.users
-                  .map(name => (name === from ? to : name))
-                  .filter((name, index, list) => list.findIndex(x => x.toLowerCase() === name.toLowerCase()) === index);
-                void settings.setUsers(next);
-              }}
-              onDelete={name => {
-                void settings.setUsers(settings.users.filter(x => x !== name));
-              }}
-            />
-          </section>
-        )}
-
-        {pane === 'lexicon' && settings.lexicon && (
-          <LexiconPane
-            lexicon={settings.lexicon}
-            onSave={data => settings.updateLexicon(data)}
-            onReset={() => settings.resetLexicon()}
-          />
-        )}
-
-        {pane === 'taste' && (
-          <section className="space-y-4">
-            <h2 className="text-2xl font-semibold">口味学习</h2>
-            <Card>
-              <CardContent className="space-y-3">
-                <p>已记录 {settings.taste.clicks} 次喜欢 / 不感兴趣。</p>
-                <p className="text-sm text-zinc-500">
-                  噪音词 {Object.keys(settings.taste.words).length} · 分类 {Object.keys(settings.taste.cats).length} · 新词 {learnedList.length}
-                  {' · '}点击标签可改词、调权或删除；不喜欢略强于喜欢，重复点击增量会减弱
-                </p>
+                    }}>添加</Button>
+                  </div>
+                </CardContent>
+              </Card>
+              <NameTags
+                names={settings.users}
+                empty="还没有屏蔽用户。上方可添加用户名。"
+                editLabel="编辑用户名"
+                onRename={(from, to) => {
+                  const next = settings.users
+                    .map(name => (name === from ? to : name))
+                    .filter((name, index, list) => list.findIndex(x => x.toLowerCase() === name.toLowerCase()) === index);
+                  void settings.setUsers(next);
+                }}
+                onDelete={name => {
+                  void settings.setUsers(settings.users.filter(x => x !== name));
+                }}
+              />
+            </div>
+            <details className="rounded-2xl border border-zinc-200 p-5">
+              <summary className="cursor-pointer text-lg font-semibold">
+                高级
+                <span className="ml-2 text-sm font-normal text-zinc-500">口味记录、词库权重和分词，平时不用动</span>
+              </summary>
+              <div className="mt-5 space-y-5">
                 <div className="flex gap-2">
-                  <Input
-                    value={tasteDraft}
-                    onChange={e => setTasteDraft(e.target.value)}
-                    placeholder="手动添加词，逗号或换行分隔"
-                    onKeyDown={e => {
-                      if (e.key !== 'Enter') return;
-                      e.preventDefault();
-                      const added = uniqueWords(parseWords(tasteDraft));
-                      if (!added.length) return;
-                      patchLearned(learned => {
-                        for (const word of added) {
-                          if (learned[word]) continue;
-                          learned[word] = { ...emptyTasteEntry(), delta: -1, like: 1 };
-                        }
-                      });
-                      setTasteDraft('');
-                    }}
+                  {ADVANCED.map(item => (
+                    <Button
+                      key={item.id}
+                      variant={advanced === item.id ? 'default' : 'outline'}
+                      onClick={() => setAdvanced(item.id)}
+                    >
+                      {item.title}
+                    </Button>
+                  ))}
+                </div>
+                {advanced === 'taste' && (
+                  <section className="space-y-4">
+                    <h2 className="text-lg font-semibold">口味学习</h2>
+                    <Card>
+                      <CardContent className="space-y-3">
+                        <p>已记录 {settings.taste.clicks} 次喜欢 / 不感兴趣。</p>
+                        <p className="text-sm text-zinc-500">
+                          噪音词 {Object.keys(settings.taste.words).length} · 分类 {Object.keys(settings.taste.cats).length} · 新词 {learnedList.length}
+                          {' · '}点击标签可改词、调权或删除；不喜欢略强于喜欢，重复点击增量会减弱
+                        </p>
+                        <div className="flex gap-2">
+                          <Input
+                            value={tasteDraft}
+                            onChange={e => setTasteDraft(e.target.value)}
+                            placeholder="手动添加词，逗号或换行分隔"
+                            onKeyDown={e => {
+                              if (e.key !== 'Enter') return;
+                              e.preventDefault();
+                              const added = uniqueWords(parseWords(tasteDraft));
+                              if (!added.length) return;
+                              patchLearned(learned => {
+                                for (const word of added) {
+                                  if (learned[word]) continue;
+                                  learned[word] = { ...emptyTasteEntry(), delta: -1, like: 1 };
+                                }
+                              });
+                              setTasteDraft('');
+                            }}
+                          />
+                          <Button onClick={() => {
+                            const added = uniqueWords(parseWords(tasteDraft));
+                            if (!added.length) return;
+                            patchLearned(learned => {
+                              for (const word of added) {
+                                if (learned[word]) continue;
+                                learned[word] = { ...emptyTasteEntry(), delta: -1, like: 1 };
+                              }
+                            });
+                            setTasteDraft('');
+                          }}>添加</Button>
+                          <Button variant="outline" onClick={() => void settings.resetTaste()}>清空</Button>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            variant="outline"
+                            onClick={() => downloadJsonFile(
+                              tasteExportFilename(),
+                              JSON.stringify(serializeTasteBackup(settings.taste), null, 2),
+                            )}
+                          >
+                            导出口味
+                          </Button>
+                        </div>
+                      </CardContent>
+                    </Card>
+                    <Card>
+                      <CardHeader>
+                        <CardTitle>不想看的类别</CardTitle>
+                        <CardDescription>
+                          横向条越长越不想看。深色为分类口味增量，灰色为落入该分类词表的词增量（含口味新词）。
+                        </CardDescription>
+                      </CardHeader>
+                      <CardContent>
+                        <CategoryDislikeBars rows={categoryDislikeStats} />
+                      </CardContent>
+                    </Card>
+                    <Card>
+                      <CardHeader>
+                        <CardTitle>导入口味</CardTitle>
+                        <CardDescription>
+                          支持口味备份、完整设置 JSON、旧关键词备份，或纯词数组。合并会累加已有词；替换会整份覆盖口味。
+                        </CardDescription>
+                      </CardHeader>
+                      <CardContent className="space-y-3">
+                        <Textarea
+                          value={tasteImportDraft}
+                          onChange={e => setTasteImportDraft(e.target.value)}
+                          placeholder="粘贴 JSON"
+                        />
+                        <div className="flex flex-wrap gap-2">
+                          <Button onClick={async () => {
+                            try {
+                              const result = parseTasteImport(tasteImportDraft, settings.taste, 'merge');
+                              await settings.updateTaste(result.taste);
+                              setNotice(`已合并口味（${result.source}）· ${result.added} 项`);
+                              setTasteImportDraft('');
+                            } catch {
+                              setNotice('导入口味失败：JSON 格式不对');
+                            }
+                          }}>合并导入</Button>
+                          <Button variant="outline" onClick={async () => {
+                            try {
+                              const result = parseTasteImport(tasteImportDraft, settings.taste, 'replace');
+                              await settings.updateTaste(result.taste);
+                              setNotice(`已替换口味（${result.source}）· ${result.added} 项`);
+                              setTasteImportDraft('');
+                            } catch {
+                              setNotice('导入口味失败：JSON 格式不对');
+                            }
+                          }}>替换导入</Button>
+                        </div>
+                      </CardContent>
+                    </Card>
+                    <LearnedWordTags
+                      items={learnedList}
+                      onRename={(from, to) => {
+                        patchLearned(learned => {
+                          if (!learned[from] || from === to) return;
+                          const cur = learned[from];
+                          delete learned[from];
+                          learned[to] = learned[to] ? mergeTasteEntries(learned[to], cur) : cur;
+                        });
+                      }}
+                      onDelta={(target, delta) => {
+                        patchLearned(learned => {
+                          const cur = learned[target];
+                          if (!cur) return;
+                          learned[target] = {
+                            ...cur,
+                            delta: clampLearnedDelta(delta),
+                          };
+                        });
+                      }}
+                      onDelete={target => {
+                        patchLearned(learned => {
+                          delete learned[target];
+                        });
+                      }}
+                    />
+                  </section>
+                )}
+                {advanced === 'lexicon' && settings.lexicon && (
+                  <LexiconPane
+                    lexicon={settings.lexicon}
+                    onSave={data => settings.updateLexicon(data)}
+                    onReset={() => settings.resetLexicon()}
                   />
-                  <Button onClick={() => {
-                    const added = uniqueWords(parseWords(tasteDraft));
-                    if (!added.length) return;
-                    patchLearned(learned => {
-                      for (const word of added) {
-                        if (learned[word]) continue;
-                        learned[word] = { ...emptyTasteEntry(), delta: -1, like: 1 };
-                      }
-                    });
-                    setTasteDraft('');
-                  }}>添加</Button>
-                  <Button variant="outline" onClick={() => void settings.resetTaste()}>清空</Button>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    variant="outline"
-                    onClick={() => downloadJsonFile(
-                      tasteExportFilename(),
-                      JSON.stringify(serializeTasteBackup(settings.taste), null, 2),
-                    )}
-                  >
-                    导出口味
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardHeader>
-                <CardTitle>不想看的类别</CardTitle>
-                <CardDescription>
-                  横向条越长越不想看。深色为分类口味增量，灰色为落入该分类词表的词增量（含口味新词）。
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <CategoryDislikeBars rows={categoryDislikeStats} />
-              </CardContent>
-            </Card>
-            <Card>
-              <CardHeader>
-                <CardTitle>导入口味</CardTitle>
-                <CardDescription>
-                  支持口味备份、完整设置 JSON、旧关键词备份，或纯词数组。合并会累加已有词；替换会整份覆盖口味。
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                <Textarea
-                  value={tasteImportDraft}
-                  onChange={e => setTasteImportDraft(e.target.value)}
-                  placeholder="粘贴 JSON"
-                />
-                <div className="flex flex-wrap gap-2">
-                  <Button onClick={async () => {
-                    try {
-                      const result = parseTasteImport(tasteImportDraft, settings.taste, 'merge');
-                      await settings.updateTaste(result.taste);
-                      setNotice(`已合并口味（${result.source}）· ${result.added} 项`);
-                      setTasteImportDraft('');
-                    } catch {
-                      setNotice('导入口味失败：JSON 格式不对');
-                    }
-                  }}>合并导入</Button>
-                  <Button variant="outline" onClick={async () => {
-                    try {
-                      const result = parseTasteImport(tasteImportDraft, settings.taste, 'replace');
-                      await settings.updateTaste(result.taste);
-                      setNotice(`已替换口味（${result.source}）· ${result.added} 项`);
-                      setTasteImportDraft('');
-                    } catch {
-                      setNotice('导入口味失败：JSON 格式不对');
-                    }
-                  }}>替换导入</Button>
-                </div>
-              </CardContent>
-            </Card>
-            <LearnedWordTags
-              items={learnedList}
-              onRename={(from, to) => {
-                patchLearned(learned => {
-                  if (!learned[from] || from === to) return;
-                  const cur = learned[from];
-                  delete learned[from];
-                  learned[to] = learned[to] ? mergeTasteEntries(learned[to], cur) : cur;
-                });
-              }}
-              onDelta={(target, delta) => {
-                patchLearned(learned => {
-                  const cur = learned[target];
-                  if (!cur) return;
-                  learned[target] = {
-                    ...cur,
-                    delta: clampLearnedDelta(delta),
-                  };
-                });
-              }}
-              onDelete={target => {
-                patchLearned(learned => {
-                  delete learned[target];
-                });
-              }}
-            />
+                )}
+                {advanced === 'segment' && (
+                  <section className="space-y-4">
+                    <h2 className="text-lg font-semibold">自定义分词</h2>
+                    <Card>
+                      <CardContent className="space-y-3">
+                        <p className="text-sm text-zinc-500">
+                          标题里的词被切散时，把完整的词填进来，例如「打工人」。只影响切分，不改噪音分和口味。
+                        </p>
+                        <p className="text-sm text-zinc-500">共 {settings.segmentWords.length} 个 · 点击标签可改词或删除</p>
+                        <div className="flex gap-2">
+                          <Input
+                            value={segmentDraft}
+                            onChange={e => setSegmentDraft(e.target.value)}
+                            placeholder="完整的词，逗号分隔"
+                            onKeyDown={e => {
+                              if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+                              e.preventDefault();
+                              addSegmentWords();
+                            }}
+                          />
+                          <Button onClick={addSegmentWords}>添加</Button>
+                        </div>
+                      </CardContent>
+                    </Card>
+                    <NameTags
+                      names={settings.segmentWords}
+                      empty="还没有自定义分词。"
+                      editLabel="编辑分词"
+                      onRename={(from, to) => {
+                        if (to.length < 2) {
+                          setNotice('分词至少两个字');
+                          return;
+                        }
+                        void settings.setSegmentWords(uniqueWords(settings.segmentWords.map(word => (word === from ? to : word))));
+                      }}
+                      onDelete={word => {
+                        void settings.setSegmentWords(settings.segmentWords.filter(x => x !== word));
+                      }}
+                    />
+                  </section>
+                )}
+              </div>
+            </details>
           </section>
         )}
 
-        {pane === 'backup' && (
+        {pane === 'data' && (
           <section className="space-y-4">
-            <h2 className="text-2xl font-semibold">备份</h2>
+            <h2 className="text-2xl font-semibold">数据</h2>
             <Card>
               <CardContent className="flex flex-wrap gap-2">
                 <Button onClick={() => downloadJsonFile(settingsExportFilename(), settings.exportText())}>导出 JSON</Button>

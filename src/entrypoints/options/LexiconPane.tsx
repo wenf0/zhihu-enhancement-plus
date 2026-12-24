@@ -17,7 +17,7 @@ import {
 } from '@/lib/lexicon-io';
 
 function sortCats(cats: Record<string, LexiconCat>) {
-  return Object.values(cats).sort((a, b) => (a.level - b.level) || a.name.localeCompare(b.name, 'zh'));
+  return Object.values(cats).sort((a, b) => a.name.localeCompare(b.name, 'zh'));
 }
 
 function sortWordEntries(words: Record<string, number>) {
@@ -244,27 +244,23 @@ export function LexiconPane({
 
   const cat = catId ? lexicon.cats[catId] : null;
   const [catName, setCatName] = useState('');
-  const [catLevel, setCatLevel] = useState('2');
   const [catC, setCatC] = useState('50');
 
   useEffect(() => {
     if (!cat) return;
     setCatName(cat.name);
-    setCatLevel(String(cat.level));
     setCatC(String(cat.c));
-  }, [cat?.id, cat?.name, cat?.level, cat?.c]);
+  }, [cat?.id, cat?.name, cat?.c]);
 
   const commitCatMeta = async () => {
     if (!cat) return;
     const name = catName.trim() || cat.name;
-    const level = Math.max(1, Math.min(3, Math.floor(Number(catLevel) || 1)));
     const c = Math.max(0, Math.min(100, Math.floor(Number(catC) || 0)));
-    if (name === cat.name && level === cat.level && c === cat.c) return;
+    if (name === cat.name && c === cat.c) return;
     await patch(draft => {
       const target = draft.cats[cat.id];
       if (!target) return;
       target.name = name;
-      target.level = level;
       target.c = c;
     });
   };
@@ -316,7 +312,6 @@ export function LexiconPane({
       draft.cats[createdId] = {
         id: createdId,
         name,
-        level: 2,
         c: 50,
         words: {},
         excludes: [],
@@ -328,7 +323,7 @@ export function LexiconPane({
 
   return (
     <section className="space-y-4">
-      <h2 className="text-2xl font-semibold">噪音词库</h2>
+      <h2 className="text-lg font-semibold">噪音词库</h2>
       <p className="text-sm text-zinc-500">
         分类与词条可增删改。同分类内词条大小写不敏感去重；跨分类允许同一词出现在多个分类。保存后整份词库写入本地。
       </p>
@@ -390,7 +385,7 @@ export function LexiconPane({
             <CardDescription>id: {cat.id}</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <label className="space-y-1 text-sm">
                 <span className="text-zinc-500">名称</span>
                 <Input
@@ -406,18 +401,7 @@ export function LexiconPane({
                 />
               </label>
               <label className="space-y-1 text-sm">
-                <span className="text-zinc-500">档位 L1–L3</span>
-                <Input
-                  type="number"
-                  min={1}
-                  max={3}
-                  value={catLevel}
-                  onChange={e => setCatLevel(e.target.value)}
-                  onBlur={() => void commitCatMeta()}
-                />
-              </label>
-              <label className="space-y-1 text-sm">
-                <span className="text-zinc-500">分类分 c</span>
+                <span className="text-zinc-500">话题权重（0–100）</span>
                 <Input
                   type="number"
                   min={0}
@@ -542,7 +526,7 @@ export function LexiconPane({
       <Card>
         <CardHeader>
           <CardTitle>全局表</CardTitle>
-          <CardDescription>情绪 / 对立 / 标题党 / 价值白名单，与分类词表一起参与打分。</CardDescription>
+          <CardDescription>不分话题都会影响分数的词。价值词会减分，其余加分。</CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
           <GlobalWordMap

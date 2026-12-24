@@ -1,11 +1,8 @@
-import { TASTE_KEY, type TasteEntry, type TastePrefs, type TitleWordMark } from './types';
+import { emptyTastePrefs } from './storage';
+import { TASTE_KEY, type TasteEntry, type TastePrefs, type TasteStep, type TitleWordMark } from './types';
 
 export const TASTE_BACKUP_KIND = 'zhihu-enhancement-plus-taste-backup';
 export const KEYWORDS_BACKUP_KIND = 'zhihu-enhancement-plus-keywords-backup';
-
-function emptyTastePrefs(): TastePrefs {
-  return { words: {}, cats: {}, value: {}, learned: {}, actions: {}, titleMarks: {}, clicks: 0 };
-}
 
 /** 与 taste.ts 的 TASTE_LEARNED_RANGE 一致 */
 const LEARNED_DELTA_RANGE = [-8, 12] as const;
@@ -57,6 +54,19 @@ function normalizeTitleMarks(raw: unknown): Record<string, TitleWordMark> {
   return out;
 }
 
+function normalizeSteps(raw: unknown): TastePrefs['steps'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: TastePrefs['steps'] = {};
+  for (const [key, list] of Object.entries(raw as Record<string, unknown>)) {
+    if (!Array.isArray(list)) continue;
+    out[key] = list.filter((row): row is TasteStep => Array.isArray(row)
+      && ['words', 'cats', 'value', 'learned'].includes(row[0])
+      && typeof row[1] === 'string'
+      && Number.isFinite(row[2]));
+  }
+  return out;
+}
+
 function normalizeTastePrefs(raw: unknown): TastePrefs | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const data = raw as Partial<TastePrefs>;
@@ -67,9 +77,10 @@ function normalizeTastePrefs(raw: unknown): TastePrefs | null {
     learned: normalizeTasteMap(data.learned),
     actions: data.actions && typeof data.actions === 'object' && !Array.isArray(data.actions)
       ? Object.fromEntries(
-        Object.entries(data.actions).filter(([, v]) => v === 'like' || v === 'dislike' || v === ''),
+        Object.entries(data.actions).filter(([, v]) => v === 'like' || v === 'dislike'),
       ) as TastePrefs['actions']
       : {},
+    steps: normalizeSteps(data.steps),
     titleMarks: normalizeTitleMarks(data.titleMarks),
     clicks: Math.max(0, Math.floor(Number(data.clicks) || 0)),
   };
@@ -147,6 +158,7 @@ export function serializeTasteBackup(taste: TastePrefs) {
       value: taste.value || {},
       learned: taste.learned || {},
       actions: taste.actions || {},
+      steps: taste.steps || {},
       titleMarks: taste.titleMarks || {},
       clicks: taste.clicks || 0,
     },
@@ -230,6 +242,7 @@ export function parseTasteImport(text: string, current: TastePrefs, mode: TasteI
     value: { ...(current.value || {}) },
     learned: { ...(current.learned || {}) },
     actions: { ...(current.actions || {}) },
+    steps: { ...(current.steps || {}) },
     titleMarks: { ...(current.titleMarks || {}) },
     clicks: Math.max(current.clicks || 0, incoming.clicks || 0),
   };
@@ -272,6 +285,7 @@ export function parseTasteImport(text: string, current: TastePrefs, mode: TasteI
   for (const [key, action] of Object.entries(incoming.actions || {})) {
     if (!base.actions[key]) {
       base.actions[key] = action;
+      if (incoming.steps[key]) base.steps[key] = incoming.steps[key];
       added += 1;
     }
   }

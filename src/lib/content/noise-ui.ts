@@ -4,8 +4,9 @@ import { NOISE_HIDE, NOISE_DEMOTE, NOISE_WEIGHTS } from '../noise/const';
 import { menuValue, readFilterMode } from '../storage';
 import { escapeHtml, injectStyle, observeTree, forAddedElements, notify, bindOnce } from '../utils';
 import { ensureJieba, jiebaReady, jiebaUnavailable, titleContentWords } from '../noise/jieba';
-import { compileNoiseIndex, scoreFeedNoise, scoreText, collectTasteSignals, noiseVerdict, noiseTint } from '../noise/score';
-import { getTastePrefs, saveTastePrefs, applyTasteSignals, tasteEnabled, titleWordTagsEnabled, toggleTitleWord, titleWordDisliked, TASTE_LEARNED_MIN } from '../noise/taste';
+import { compileNoiseIndex, scoreFeedNoise, scoreText, collectTasteSignals, noiseTint } from '../noise/score';
+import { getTastePrefs, saveTastePrefs, applyCardAction, revertCardAction, tasteEnabled, titleWordTagsEnabled, toggleTitleWord, titleWordDisliked } from '../noise/taste';
+import { noiseOutcome, noiseReasons } from '../noise/reason';
 import noiseCss from '../../assets/noise.css?inline';
 import explainCss from '../../assets/explain.css?inline';
 
@@ -28,7 +29,7 @@ export function noiseBadgeAnchor(card) {
     return card.querySelector('h2, .ContentItem-title');
 }
 
-export function paintNoiseBadge(card, score, titleCss) {
+export function paintNoiseBadge(card, score, titleCss, why) {
     if (score <= 0) {
         const old = card.querySelector('.zhihu-plus-noise-tag');
         if (old) old.remove();
@@ -40,7 +41,7 @@ export function paintNoiseBadge(card, score, titleCss) {
         tag = document.createElement('button');
         tag.type = 'button';
         tag.className = 'zhihu-plus-noise-tag';
-        tag.setAttribute('aria-label', '查看噪音评分过程');
+        tag.setAttribute('aria-label', '查看为什么是这个分');
     }
     if (anchor) {
         if (anchor.tagName === 'A' || anchor.tagName === 'H2') anchor.appendChild(tag);
@@ -51,121 +52,55 @@ export function paintNoiseBadge(card, score, titleCss) {
     }
     tag.style.setProperty('--t', noiseTint(score).toFixed(3));
     tag.textContent = String(score);
+    tag.title = why;
     if (titleCss) tag.dataset.titleCss = titleCss;
 }
 
-export function noisePartRows(parts) {
+/** 标题得分明细，只列有贡献的部分 */
+function noisePartRows(parts) {
     const w = NOISE_WEIGHTS;
     return [
-        ['K', '关键词', parts.K, w.k, 1],
-        ['C', '分类', parts.C, w.c, 1],
-        ['E', '情绪', parts.E, w.e, 1],
-        ['S', '争议', parts.S, w.s, 1],
-        ['B', '标题党', parts.B, w.b, 1],
-        ['V', '价值', parts.V, w.v, -1]
-    ].map(([k, name, v, weight, sign]) => {
-        const n = Number(v) || 0;
-        const contrib = sign * weight * n;
-        return { k, name, v: n, weight, sign, contrib };
-    });
+        ['关键词', parts.K * w.k],
+        ['话题', parts.C * w.c],
+        ['情绪用词', parts.E * w.e],
+        ['争议用词', parts.S * w.s],
+        ['标题党用词', parts.B * w.b],
+        ['有价值的内容', -parts.V * w.v]
+    ].map(([name, points]) => ({ name, points: Math.round(points) })).filter(row => row.points);
 }
 
-export function mergeNoiseHits(a, b) {
-    const out = [];
-    const seen = new Set();
-    for (const item of [...(a || []), ...(b || [])]) {
-        const key = String(item.word || item).toLowerCase();
-        if (!key || seen.has(key)) continue;
-        seen.add(key);
-        out.push(item.word != null ? item : { word: item });
-    }
-    return out;
+function explainOutcome(final, tasteAction, kept) {
+    if (tasteAction === 'dislike') return { id: 'hide', text: '已隐藏，因为你点了不感兴趣' };
+    if (tasteAction === 'like') return { id: 'keep', text: '正常显示，因为你点了喜欢' };
+    if (kept) return { id: 'keep', text: '正常显示，因为你恢复了它' };
+    return noiseOutcome(final, readFilterMode());
 }
 
-export function noiseHitChips(list, fmt) {
-    if (!list || !list.length) return '<span class="zhihuE_NxEmpty">无</span>';
-    const max = 36;
-    const shown = list.slice(0, max);
-    const extra = list.length - shown.length;
-    return shown.map(fmt).join('') + (extra > 0 ? `<span class="zhihuE_NxMore">+${extra}</span>` : '');
-}
-
-export function noiseExplainHtml(title, body, result, href) {
-    const { final, titleScore, bodyScore } = result;
-    const verdict = noiseVerdict(final);
-    const mixed = titleScore.final * 0.72 + bodyScore.final * 0.28;
-    const used = final === titleScore.final ? 'title' : 'mix';
-    const mode = readFilterMode();
+function noiseExplainHtml(title, result, href, outcome) {
+    const { final, titleScore } = result;
+    const reasons = noiseReasons(result);
     const rows = noisePartRows(titleScore);
-    const w = NOISE_WEIGHTS;
-    const n = x => (Math.round(x * 10) / 10).toFixed(1);
-    const hits = titleScore.hits || { words: [], cats: [], emotion: [], controversy: [], clickbait: [], value: [] };
-    const classHits = mergeNoiseHits(hits.cats, bodyScore.hits && bodyScore.hits.cats);
-    const catHits = hits.words || [];
-    const notes = [];
-    if (titleScore.winningCat) notes.push(`分类取「${titleScore.winningCat}」`);
-    if (titleScore.exclude) notes.push(`排除词「${titleScore.exclude}」使 C ×0.35`);
-    if (titleScore.cFallback) notes.push('无词命中但情绪和标题党偏高，C 保底 42');
-    if (mode === 'off') notes.push('过滤为只打分，信息流不降权、不隐藏');
-    else if (mode === 'demote') notes.push('过滤为仅降权，不会移出信息流');
-    const learnedHits = mergeNoiseHits(hits.learned, bodyScore.hits && bodyScore.hits.learned);
-    if (tasteEnabled() && getTastePrefs().clicks) notes.push('分数已叠加本地「喜欢 / 不感兴趣」增量（词库对照 + 结巴新词）');
-    if (learnedHits.length) notes.push(`口味新词 ${learnedHits.length} 个（同一词点满 ${TASTE_LEARNED_MIN} 次后计分）`);
-    const bar = row => {
-        const pct = Math.max(0, Math.min(100, row.v));
-        return `<div class="zhihuE_NxRow">
-            <div class="zhihuE_NxKey">${row.k}</div>
-            <div class="zhihuE_NxMid">
-                <div class="zhihuE_NxName">${row.name}</div>
-                <div class="zhihuE_NxTrack"><i style="width:${pct}%"></i></div>
-            </div>
-            <div class="zhihuE_NxMath">${n(row.weight)} × ${n(row.v)} <b>${row.sign < 0 ? '−' : '+'}${n(Math.abs(row.contrib))}</b></div>
-        </div>`;
-    };
-    const chip = item => {
-        const tag = item.cat
-            ? item.cat
-            : (item.w != null ? (item.w % 1 ? item.w.toFixed(1) : item.w) : '');
-        return `<span class="zhihuE_NxChip"><em>${escapeHtml(item.word)}</em>${tag !== '' ? `<b>${escapeHtml(String(tag))}</b>` : ''}</span>`;
-    };
-    const classChip = item => {
-        const win = item.word === titleScore.winningCat;
-        const tag = item.w != null ? Math.round(item.w) : '';
-        return `<span class="zhihuE_NxChip${win ? ' is-win' : ''}"><em>${escapeHtml(item.word)}</em>${tag !== '' ? `<b>${tag}</b>` : ''}</span>`;
-    };
+    const score = Math.round(final);
+    const titlePoints = Math.round(titleScore.final);
     return `<div class="zhihuE_NxHead">
-        <div>
-            <p class="zhihuE_NxKicker">Noise Score</p>
-            <h3>评分过程</h3>
-        </div>
+        <h3>为什么是这个分</h3>
         <button type="button" class="zhihuE_NxClose" aria-label="关闭">×</button>
     </div>
-    <div class="zhihuE_NxHero is-${verdict.id}">
-        <div class="zhihuE_NxScore">${Math.round(final)}</div>
-        <div>
-            <div class="zhihuE_NxVerdict">${escapeHtml(verdict.name)}</div>
-            <p class="zhihuE_NxMix">max(标题 ${Math.round(titleScore.final)}${body ? `，0.72×标题 + 0.28×摘要 = ${Math.round(mixed)}` : ''})</p>
-            <p class="zhihuE_NxMix">${used === 'title' ? '本条取标题分' : '本条取标题与摘要加权'}</p>
-        </div>
-    </div>
-    <div class="zhihuE_NxBody">
-        <div class="zhihuE_NxCol">
-            <p class="zhihuE_NxFormula">clamp(${n(w.k)}K + ${n(w.c)}C + ${n(w.e)}E + ${n(w.s)}S + ${n(w.b)}B − ${n(w.v)}V)</p>
-            <div class="zhihuE_NxRows">${rows.map(bar).join('')}</div>
-        </div>
-        <div class="zhihuE_NxHits">
-            <div class="zhihuE_NxBlock"><span>分类</span><div>${noiseHitChips(classHits, classChip)}</div></div>
-            <div class="zhihuE_NxBlock"><span>词命中</span><div>${noiseHitChips(catHits, chip)}</div></div>
-            <div class="zhihuE_NxBlock"><span>情绪</span><div>${noiseHitChips(hits.emotion, chip)}</div></div>
-            <div class="zhihuE_NxBlock"><span>争议</span><div>${noiseHitChips(hits.controversy.map(word => ({ word })), chip)}</div></div>
-            <div class="zhihuE_NxBlock"><span>标题党</span><div>${noiseHitChips(hits.clickbait.map(word => ({ word })), chip)}</div></div>
-            <div class="zhihuE_NxBlock"><span>价值</span><div>${noiseHitChips(hits.value, chip)}</div></div>
-            <div class="zhihuE_NxBlock"><span>口味新词</span><div>${noiseHitChips(learnedHits, chip)}</div></div>
-        </div>
-    </div>
     ${title ? `<p class="zhihuE_NxQuote">${escapeHtml(title.slice(0, 180))}</p>` : ''}
-    ${href ? `<p class="zhihuE_NxLink">${escapeHtml(href)}</p>` : ''}
-    ${notes.length ? `<p class="zhihuE_NxNote">${notes.map(escapeHtml).join(' · ')}</p>` : ''}`;
+    <div class="zhihuE_NxHero is-${outcome.id}">
+        <div class="zhihuE_NxScore">${score}</div>
+        <div>
+            <div class="zhihuE_NxVerdict">${escapeHtml(outcome.text)}</div>
+            <p class="zhihuE_NxMix">0 分最安静，${NOISE_DEMOTE} 分起变淡，${NOISE_HIDE} 分起可隐藏</p>
+        </div>
+    </div>
+    <ul class="zhihuE_NxReasons">${(reasons.length ? reasons : ['没有命中你不想看的话题或词']).map(text => `<li>${escapeHtml(text)}</li>`).join('')}</ul>
+    ${rows.length ? `<details class="zhihuE_NxMore">
+        <summary>标题得分明细</summary>
+        ${rows.map(row => `<div class="zhihuE_NxRow"><span>${row.name}</span><b>${row.points > 0 ? '+' : '−'}${Math.abs(row.points)}</b></div>`).join('')}
+        ${score === titlePoints ? '' : `<p class="zhihuE_NxMix">标题 ${titlePoints} 分，结合摘要后 ${score} 分</p>`}
+    </details>` : ''}
+    ${href ? `<p class="zhihuE_NxLink">${escapeHtml(href)}</p>` : ''}`;
 }
 
 export function showNoiseExplain(card, titleCss) {
@@ -183,7 +118,10 @@ export function showNoiseExplain(card, titleCss) {
     const pane = shadow.querySelector('.zhihuE_NxCard');
     const theme = document.documentElement.getAttribute('data-theme') || '';
     if (theme === 'dark') mask.setAttribute('data-theme', 'dark');
-    pane.innerHTML = noiseExplainHtml(title, body, result, cardNoiseLink(card));
+    const key = tasteCardKey(card, titleCss);
+    const tasteAction = tasteEnabled() ? getTastePrefs().actions[key] : '';
+    const outcome = explainOutcome(result.final, tasteAction, keptNoiseKeys.has(key));
+    pane.innerHTML = noiseExplainHtml(title, result, cardNoiseLink(card), outcome);
     const close = () => {
         document.removeEventListener('keydown', onKey, true);
         host.remove();
@@ -409,33 +347,57 @@ export function applyCardTasteNow(card, titleCss, nextAction) {
     const key = tasteCardKey(card, titleCss);
     if (!key) return;
     const prefs = getTastePrefs();
-    const prev = prefs.actions[key] || '';
-    const signals = collectTasteSignals(title, body);
-    if (prev) applyTasteSignals(prefs, signals, prev, -1);
-    if (prev === nextAction) delete prefs.actions[key];
-    else {
-        applyTasteSignals(prefs, signals, nextAction, 1);
-        prefs.actions[key] = nextAction;
-        prefs.clicks = (prefs.clicks || 0) + 1;
-        const actionKeys = Object.keys(prefs.actions);
-        if (actionKeys.length > 400) delete prefs.actions[actionKeys[0]];
+    if (prefs.actions[key] === nextAction) {
+        undoCardTaste(key);
+        return;
     }
-    markLocalTasteWrite();
-    saveTastePrefs(prefs).catch(() => consumeLocalTasteWrite());
-    const lexHits = signals.noiseWords.length + signals.valueWords.length + signals.cats.length;
-    const newHits = (signals.learned || []).length;
-    const current = prefs.actions[key] || '';
-    if (!current) notify('已撤销这次口味。');
-    else if (lexHits || newHits) {
-        notify(current === 'dislike'
-            ? `已隐藏。对照词库 ${lexHits} 个，新实词 ${newHits} 个已记入口味。`
-            : `已记下喜欢。对照词库 ${lexHits} 个，新实词 ${newHits} 个。`);
-    } else {
-        notify(current === 'dislike'
-            ? '已隐藏这条。分词后没打中可学习的词。'
-            : '已记下喜欢。分词后没打中可学习的词。');
+    applyCardAction(prefs, key, collectTasteSignals(title, body), nextAction);
+    keptNoiseKeys.delete(key);
+    persistTaste(prefs);
+    if (nextAction === 'dislike') {
+        const hint = readFilterMode() === 'off' ? '当前是「只打分」，同类内容不会变淡' : '同类内容会逐渐变淡或隐藏';
+        showNoiseToast(`已隐藏。${hint}`, () => undoCardTaste(key));
     }
     refreshNoiseFeed();
+}
+
+function persistTaste(prefs) {
+    markLocalTasteWrite();
+    saveTastePrefs(prefs).catch(() => consumeLocalTasteWrite());
+}
+
+function undoCardTaste(key) {
+    const prefs = getTastePrefs();
+    if (!revertCardAction(prefs, key)) return;
+    persistTaste(prefs);
+    closeNoiseToast();
+    refreshNoiseFeed();
+}
+
+/** 从「已过滤」里放回的卡片。只在本页有效，不改口味。 */
+const keptNoiseKeys = new Set();
+
+let noiseToastTimer = 0;
+
+function closeNoiseToast() {
+    clearTimeout(noiseToastTimer);
+    document.getElementById('zhihu-plus-noise-toast')?.remove();
+}
+
+function showNoiseToast(text, onUndo) {
+    closeNoiseToast();
+    const toast = document.createElement('div');
+    toast.id = 'zhihu-plus-noise-toast';
+    toast.setAttribute('role', 'status');
+    const label = document.createElement('span');
+    label.textContent = text;
+    const undo = document.createElement('button');
+    undo.type = 'button';
+    undo.textContent = '撤销';
+    undo.addEventListener('click', onUndo);
+    toast.append(label, undo);
+    document.body.appendChild(toast);
+    noiseToastTimer = setTimeout(closeNoiseToast, 6000);
 }
 
 export function resetNoiseCardVisual(card) {
@@ -513,15 +475,28 @@ export function renderNoiseTray() {
 
 export function fillNoiseTrayPanel(panel) {
     panel.innerHTML = `<h4>已过滤 ${hiddenNoiseItems.length} 条</h4>` + hiddenNoiseItems.map((item, index) => {
-        const why = item.why || '分数隐藏';
         const title = item.title || '（无标题）';
-        return `<button type="button" data-hidden="${index}"><b>${item.score}</b>${escapeHtml(title.slice(0, 42))}<div style="margin-top:4px;font-size:12px;color:#8a8a8a;">${why}</div></button>`;
+        return `<div class="zhihu-plus-noise-tray-row">
+            <button type="button" data-hidden="${index}"><b>${item.score}</b>${escapeHtml(title.slice(0, 42))}<small>${escapeHtml(item.disliked ? '你点了不感兴趣' : item.why)}</small></button>
+            <button type="button" data-restore="${index}">恢复</button>
+        </div>`;
     }).join('');
     panel.querySelectorAll('[data-hidden]').forEach(btn => {
         btn.onclick = () => {
             const item = hiddenNoiseItems[Number(btn.dataset.hidden)];
             const card = item && hiddenCard(item);
             if (card) showNoiseExplain(card, item.titleCss || '');
+        };
+    });
+    panel.querySelectorAll('[data-restore]').forEach(btn => {
+        btn.onclick = () => {
+            const item = hiddenNoiseItems[Number(btn.dataset.restore)];
+            if (!item) return;
+            const reopen = hiddenNoiseItems.length > 1;
+            keptNoiseKeys.add(item.key);
+            if (item.disliked) undoCardTaste(item.key);
+            else refreshNoiseFeed();
+            if (reopen && hiddenNoiseItems.length) toggleNoiseTrayPanel();
         };
     });
 }
@@ -545,24 +520,25 @@ export function applyNoiseToCard(card, titleCss) {
     if (card.dataset.zhihuPlusNoise) resetNoiseCardVisual(card);
     const { title, body } = cardNoiseText(card, titleCss);
     if (!title && !body) return;
-    const { final } = scoreFeedNoise(title, body);
+    const result = scoreFeedNoise(title, body);
+    const { final } = result;
+    const why = noiseReasons(result)[0] || '';
     const rounded = Math.round(final);
-    const tasteKey = tasteEnabled() ? tasteCardKey(card, titleCss) : '';
-    const tasteAction = tasteKey ? (getTastePrefs().actions[tasteKey] || '') : '';
+    const key = tasteCardKey(card, titleCss);
+    const tasteAction = tasteEnabled() ? (getTastePrefs().actions[key] || '') : '';
     card.dataset.zhihuPlusNoise = String(rounded);
     card.dataset.zhihuPlusTasteGen = gen;
     const mode = readFilterMode();
     const hideByTaste = tasteAction === 'dislike';
-    const keepByTaste = tasteAction === 'like';
-    const hide = !keepByTaste && (hideByTaste || (mode === 'hide' && final >= NOISE_HIDE));
-    const demote = !keepByTaste && !hide && (mode === 'hide' || mode === 'demote') && final >= NOISE_DEMOTE;
+    const keep = tasteAction === 'like' || keptNoiseKeys.has(key);
+    const hide = !keep && (hideByTaste || (mode === 'hide' && final >= NOISE_HIDE));
+    const demote = !keep && !hide && (mode === 'hide' || mode === 'demote') && final >= NOISE_DEMOTE;
     if (hide) {
         card.classList.add('zhihu-plus-noise-hide');
         card.hidden = true;
         card.style.display = 'none';
         hiddenNoiseItems.push({
-            cardRef: new WeakRef(card), titleCss, title, score: rounded,
-            why: hideByTaste ? '不感兴趣' : ''
+            cardRef: new WeakRef(card), titleCss, title, score: rounded, key, why, disliked: hideByTaste
         });
         scheduleNoiseTray();
         return;
@@ -571,7 +547,7 @@ export function applyNoiseToCard(card, titleCss) {
         card.classList.add('zhihu-plus-noise-demote');
         ensureCardPosition(card);
     }
-    if (menuValue('menu_noiseBadge')) paintNoiseBadge(card, rounded, titleCss);
+    if (menuValue('menu_noiseBadge')) paintNoiseBadge(card, rounded, titleCss, why);
     paintTasteBar(card, titleCss);
     paintTitleWordTags(card, titleCss);
 }
@@ -661,6 +637,19 @@ export function blockKeywordsSearch() {
     });
 }
 
+function foldComment(content) {
+    const show = document.createElement('button');
+    show.type = 'button';
+    show.className = 'zhihu-plus-noise-comment';
+    show.textContent = '评论已折叠，点击查看';
+    show.addEventListener('click', () => {
+        content.style.display = '';
+        show.remove();
+    });
+    content.style.display = 'none';
+    content.insertAdjacentElement('beforebegin', show);
+}
+
 export function blockKeywordsComment() {
     if (readFilterMode() === 'off') return;
     const filterComment = comment => {
@@ -672,7 +661,7 @@ export function blockKeywordsComment() {
         const hide = mode === 'hide' && score.final >= NOISE_HIDE;
         const demote = !hide && (mode === 'hide' || mode === 'demote') && score.final >= NOISE_DEMOTE;
         if (hide) {
-            content.textContent = '[该评论已降噪]';
+            foldComment(content);
         } else if (demote) {
             content.style.opacity = '0.45';
         }

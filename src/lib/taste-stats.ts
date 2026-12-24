@@ -3,7 +3,6 @@ import type { LexiconData, TasteEntry, TastePrefs } from './types';
 export interface CategoryDislikeStat {
   id: string;
   name: string;
-  level: number;
   c: number;
   score: number;
   /** max(0, catDelta)，供堆叠条使用 */
@@ -72,7 +71,6 @@ export function buildCategoryDislikeStats(
     rows.push({
       id: cat.id,
       name: cat.name || cat.id,
-      level: Number(cat.level) || 0,
       c: Number(cat.c) || 0,
       score,
       catPart,

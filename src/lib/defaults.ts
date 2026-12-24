@@ -6,6 +6,9 @@ export const DEFAULT_BLOCK_USERS = [
   '盐选作者小管家', '盐选博物馆', '盐选点金', '盐选测评室', '盐选科技前沿', '盐选会员精品',
 ];
 
+/** 默认不勾选的话题：时事和职场类，误伤代价更高 */
+export const DEFAULT_NOISE_CATS_OFF = ['compare', 'intl', 'stock'];
+
 export const MENU_ITEMS: MenuItem[] = [
   { key: 'menu_lowProfile', label: '低饱和模式', tip: '把链接、按钮、关注等改成灰调，页面更素、少抢眼。', def: true },
   { key: 'menu_fullWidth', label: '隐藏右侧栏', tip: '去掉创作中心、热榜、推荐关注等右侧栏，主栏加宽。左侧导航保留。', def: true },
@@ -26,22 +29,11 @@ export const MENU_ITEMS: MenuItem[] = [
 
   { key: 'menu_blockUsers', label: '屏蔽指定用户', tip: '隐藏黑名单用户的回答、文章和评论。可在下方编辑名单。', def: true },
   { key: 'menu_customBlockUsers', label: '编辑屏蔽用户', tip: '自定义屏蔽用户', def: DEFAULT_BLOCK_USERS, kind: 'users' },
-  { key: 'menu_noiseScore', label: '噪音评分', tip: '给信息流打噪音分。过滤和显示得分都要先开这项。', def: true },
-  { key: 'menu_blockKeywords', label: '噪音过滤', tip: '只打分不处理信息流；仅降权会变淡；隐藏会移出信息流并可复查。', def: 'off', kind: 'filter' },
-  { key: 'menu_noiseBadge', label: '显示噪音得分', tip: '每条内容显示模型分，0 分不标。', def: true },
-  { key: 'menu_noiseTaste', label: '喜欢 / 不感兴趣', tip: '对卡片分词后对照词库，回写权重；多次出现的新实词也会学进去。', def: true },
-  { key: 'menu_titleWordTags', label: '标题实词', tip: '标题结巴分词后列出实词。点一次只给这个词记不喜欢，再点一次撤销。不隐藏这条，也不改分类。', def: true },
-  {
-    key: 'menu_noiseLevel',
-    label: '噪音过滤档位',
-    tip: '勾选启用该档分类。L1 最狠，L3 最轻。',
-    def: '',
-    kind: 'group',
-    children: ['menu_noiseL1', 'menu_noiseL2', 'menu_noiseL3'],
-  },
-  { key: 'menu_noiseL1', label: 'L1 强过滤（八卦 / 对立 / 婚恋 / 吃瓜）', tip: 'L1 强过滤', def: true, kind: 'hidden' },
-  { key: 'menu_noiseL2', label: 'L2 中强（二次元 / 消费 / 汽车 / 体育）', tip: 'L2 中强过滤', def: true, kind: 'hidden' },
-  { key: 'menu_noiseL3', label: 'L3 低强（国际 / A股 / 社会比较）', tip: 'L3 低强过滤', def: false, kind: 'hidden' },
+  { key: 'menu_noiseScore', label: '按话题过滤', tip: '总开关。关掉后不再打分，下面的话题、得分和反馈按钮都不起作用。', def: true },
+  { key: 'menu_blockKeywords', label: '噪音过滤', tip: '只打分不处理信息流；仅降权会变淡；隐藏会移出信息流并可复查。', def: 'demote', kind: 'filter' },
+  { key: 'menu_noiseBadge', label: '显示噪音得分', tip: '标题旁显示 0–100 的噪音分，点开能看原因。0 分不显示。', def: true },
+  { key: 'menu_noiseTaste', label: '喜欢 / 不感兴趣', tip: '在标题旁显示这两个按钮。点几次不感兴趣，同类内容就会变淡或隐藏。', def: true },
+  { key: 'menu_titleWordTags', label: '标题实词', tip: '把标题里的关键词列出来。点一下表示不喜欢这个词，再点一下撤销。', def: true },
   { key: 'menu_noiseLexicon', label: '编辑噪音词库', tip: '维护分类词、排除词与权重', def: '', kind: 'lexicon' },
   {
     key: 'menu_blockType',
@@ -88,15 +80,11 @@ export const READING_KEYS = [
   'menu_toQuestion',
 ];
 
-export const FILTER_TOGGLE_KEYS = [
-  'menu_blockUsers',
-  'menu_noiseScore',
+export const FEEDBACK_KEYS = [
   'menu_noiseBadge',
   'menu_noiseTaste',
   'menu_titleWordTags',
 ];
-
-export const NOISE_LEVEL_KEYS = ['menu_noiseL1', 'menu_noiseL2', 'menu_noiseL3'];
 
 export const BLOCK_TYPE_KEYS = [
   'menu_blockTypeVideo',

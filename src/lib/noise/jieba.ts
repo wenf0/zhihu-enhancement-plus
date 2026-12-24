@@ -1,5 +1,7 @@
 import JiebaWasm from './jieba-glue.js';
 import { runtime } from '../content/state';
+import { customSegmentWords } from '../storage';
+import { SEGMENT_WORDS } from './segment-words';
 
 export const JIEBA_LEARN_POS = new Set(['n', 'nr', 'nrfg', 'nrt', 'ns', 'nt', 'nz', 'nw', 'vn', 'an', 'a', 'eng']);
 export const JIEBA_STOPWORDS = new Set([
@@ -17,7 +19,14 @@ export let jiebaPromise: Promise<boolean> | null = null;
 export const jiebaTokenCache = new Map<string, string[]>();
 export const jiebaSetCache = new Map<string, Set<string>>();
 export const jiebaTagCache = new Map<string, Array<{ word: string; tag: string }>>();
-export const jiebaDictSeen = new Set<string>();
+
+/** 已写进当前结巴实例的词 → 词频。undefined 表示用结巴建议的最小词频。 */
+const jiebaDictApplied = new Map<string, number | undefined>();
+let jiebaModule: WebAssembly.Module | null = null;
+let customWordSet = new Set<string>();
+
+/** 词库词和用户手填的词必须整词切出 */
+const FORCED_FREQ = 20000;
 
 async function loadJiebaWasmBytes() {
   const url = browser.runtime.getURL('/jieba_rs_wasm_bg.wasm');
@@ -32,12 +41,11 @@ export function ensureJieba() {
   if (jiebaPromise) return jiebaPromise;
   jiebaPromise = (async () => {
     const bytes = await loadJiebaWasmBytes();
-    JiebaWasm.initSync({ module: bytes });
+    jiebaModule = await WebAssembly.compile(bytes);
+    JiebaWasm.initSync({ module: jiebaModule });
     jiebaReady = true;
-    jiebaTokenCache.clear();
-    jiebaSetCache.clear();
-    jiebaTagCache.clear();
-    if (runtime.noiseIndex) syncJiebaUserDict();
+    clearJiebaCaches();
+    syncJiebaUserDict();
     return true;
   })().catch(err => {
     console.warn('[知乎增强] 结巴分词加载失败，改用边界匹配', err);
@@ -48,34 +56,67 @@ export function ensureJieba() {
   return jiebaPromise;
 }
 
-export function syncJiebaUserDict() {
-  if (!jiebaReady) return;
-  const add = (word: string) => {
-    const t = String(word || '').trim();
-    if (t.length < 2 || jiebaDictSeen.has(t)) return;
-    jiebaDictSeen.add(t);
-    try { JiebaWasm.add_word(t, 20000, 'n'); } catch { /* ignore */ }
-  };
-  const idx = runtime.noiseIndex as {
-    cats?: Array<{ words: Array<{ k: string }>; excludes: string[] }>;
-    emotion?: Array<{ k: string }>;
-    controversy?: string[];
-    clickbait?: string[];
-    value?: Array<{ k: string }>;
-  } | null;
-  if (!idx) return;
-  for (const cat of idx.cats || []) {
-    for (const item of cat.words) add(item.k);
-    for (const ex of cat.excludes) add(ex);
-  }
-  for (const item of idx.emotion || []) add(item.k);
-  for (const word of idx.controversy || []) add(word);
-  for (const word of idx.clickbait || []) add(word);
-  for (const item of idx.value || []) add(item.k);
-  for (const word of runtime.learnedWords) add(word);
+export function clearJiebaCaches() {
   jiebaTokenCache.clear();
   jiebaSetCache.clear();
   jiebaTagCache.clear();
+}
+
+/** 按优先级从低到高合并：补充词典、学到的词、词库、自定义分词。 */
+function wantedDict() {
+  const dict = new Map<string, number | undefined>();
+  const put = (word: string, freq?: number) => {
+    const t = String(word || '').trim();
+    if (t.length >= 2) dict.set(t, freq);
+  };
+  for (const word of SEGMENT_WORDS) put(word);
+  for (const word of runtime.learnedWords) put(word);
+  const idx = runtime.noiseIndex as {
+    cats: Array<{ words: Array<{ k: string }>; excludes: string[] }>;
+    emotion: Array<{ k: string }>;
+    controversy: string[];
+    clickbait: string[];
+    value: Array<{ k: string }>;
+  } | null;
+  if (idx) {
+    for (const cat of idx.cats) {
+      for (const item of cat.words) put(item.k, FORCED_FREQ);
+      for (const ex of cat.excludes) put(ex, FORCED_FREQ);
+    }
+    for (const item of idx.emotion) put(item.k, FORCED_FREQ);
+    for (const word of idx.controversy) put(word, FORCED_FREQ);
+    for (const word of idx.clickbait) put(word, FORCED_FREQ);
+    for (const item of idx.value) put(item.k, FORCED_FREQ);
+  }
+  customWordSet = new Set();
+  for (const word of customSegmentWords()) {
+    customWordSet.add(word.toLowerCase());
+    // 结巴区分大小写，标题里两种写法都可能出现
+    for (const form of [word, word.toLowerCase(), word.toUpperCase()]) put(form, FORCED_FREQ);
+  }
+  return dict;
+}
+
+/** 让结巴词典与当前设置一致。有词被删掉或改了词频时换新实例，删除才会立刻生效。 */
+export function syncJiebaUserDict() {
+  if (!jiebaReady || !jiebaModule) return;
+  const dict = wantedDict();
+  let changed = false;
+  for (const [word, freq] of jiebaDictApplied) {
+    if (dict.has(word) && dict.get(word) === freq) continue;
+    JiebaWasm.reset();
+    JiebaWasm.initSync({ module: jiebaModule });
+    jiebaDictApplied.clear();
+    changed = true;
+    break;
+  }
+  for (const [word, freq] of dict) {
+    if (jiebaDictApplied.has(word)) continue;
+    JiebaWasm.add_word(word, freq, 'n');
+    jiebaDictApplied.set(word, freq);
+    changed = true;
+  }
+  if (changed) clearJiebaCaches();
 }
 
 export function cutNoiseTokens(text: string) {
@@ -158,6 +199,7 @@ export function isJiebaStopword(word: string) {
 }
 
 export function canLearnJiebaToken(word: string, tag: string) {
+  if (customWordSet.has(word)) return true;
   if (isJiebaStopword(word)) return false;
   if (tag && !JIEBA_LEARN_POS.has(tag)) return false;
   return true;

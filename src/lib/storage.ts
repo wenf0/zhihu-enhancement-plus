@@ -1,6 +1,8 @@
 import {
   LEXICON_KEY,
+  NOISE_CATS_OFF_KEY,
   REMOVED_KEYWORD_KEYS,
+  SEGMENT_WORDS_KEY,
   SETTINGS_KIND,
   TASTE_KEY,
   USERS_OFF_KEY,
@@ -10,13 +12,15 @@ import {
   type SettingsValues,
   type TastePrefs,
 } from './types';
-import { DEFAULT_BLOCK_USERS, MENU_ITEMS } from './defaults';
+import { DEFAULT_BLOCK_USERS, DEFAULT_NOISE_CATS_OFF, MENU_ITEMS } from './defaults';
 import { EXT_VERSION } from './version';
 
 export const EXTRA_KEYS = [
   LEXICON_KEY,
   TASTE_KEY,
   USERS_OFF_KEY,
+  SEGMENT_WORDS_KEY,
+  NOISE_CATS_OFF_KEY,
 ];
 
 const cache: SettingsValues = Object.create(null);
@@ -42,13 +46,15 @@ export function defaultSettings(): SettingsValues {
     values[item.key] = item.def;
   }
   values[USERS_OFF_KEY] = [];
+  values[SEGMENT_WORDS_KEY] = [];
+  values[NOISE_CATS_OFF_KEY] = DEFAULT_NOISE_CATS_OFF;
   values[LEXICON_KEY] = null;
   values[TASTE_KEY] = emptyTastePrefs();
   return values;
 }
 
 export function emptyTastePrefs(): TastePrefs {
-  return { words: {}, cats: {}, value: {}, learned: {}, actions: {}, titleMarks: {}, clicks: 0 };
+  return { words: {}, cats: {}, value: {}, learned: {}, actions: {}, steps: {}, titleMarks: {}, clicks: 0 };
 }
 
 export function settingsKnownKeys() {
@@ -121,6 +127,14 @@ export function activeListValues(storageKey: string): string[] {
   return list;
 }
 
+export function noiseCatsOff(): Set<string> {
+  return new Set(menuValue<string[] | undefined>(NOISE_CATS_OFF_KEY) ?? DEFAULT_NOISE_CATS_OFF);
+}
+
+export function customSegmentWords(): string[] {
+  return (menuValue<string[] | undefined>(SEGMENT_WORDS_KEY) ?? []).filter(word => word.length >= 2);
+}
+
 export function isPackedListItem(storageKey: string, word: string) {
   if (storageKey === 'menu_customBlockUsers') return DEFAULT_BLOCK_USERS.includes(word);
   return false;
@@ -164,7 +178,7 @@ export function isValidSettingValue(key: string, value: unknown) {
     return !!(value && typeof value === 'object' && !Array.isArray(value)
       && (value as TastePrefs).words && typeof (value as TastePrefs).words === 'object');
   }
-  if (key === USERS_OFF_KEY) {
+  if (key === USERS_OFF_KEY || key === SEGMENT_WORDS_KEY || key === NOISE_CATS_OFF_KEY) {
     return Array.isArray(value) && value.every(x => typeof x === 'string');
   }
   const item = MENU_ITEMS.find(x => x.key === key);
@@ -204,6 +218,7 @@ export function getTastePrefs(): TastePrefs {
     value: saved.value && typeof saved.value === 'object' ? saved.value : {},
     learned: saved.learned && typeof saved.learned === 'object' ? saved.learned : {},
     actions: saved.actions && typeof saved.actions === 'object' ? saved.actions : {},
+    steps: saved.steps && typeof saved.steps === 'object' ? saved.steps : {},
     titleMarks: saved.titleMarks && typeof saved.titleMarks === 'object' ? saved.titleMarks : {},
     clicks: Number(saved.clicks) || 0,
   };

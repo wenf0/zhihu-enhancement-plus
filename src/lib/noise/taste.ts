@@ -1,7 +1,7 @@
 // @ts-nocheck
 import { menuValue, getTastePrefs as readTaste, saveTastePrefs as persistTaste } from '../storage';
 import { runtime, invalidateNoise } from '../content/state';
-import { jiebaReady, syncJiebaUserDict } from './jieba';
+import { syncJiebaUserDict } from './jieba';
 
 /** 喜欢步长（噪音词 / 分类为负；价值词为正） */
 export const TASTE_WORD_LIKE = 2;
@@ -32,9 +32,16 @@ export const TASTE_TITLE_MUL = 1.5;
 /** 已朝该方向累加越多，单次增量越小；约等于此值时减半 */
 export const TASTE_DIMINISH_SPAN = 6;
 
-export function emptyTastePrefs() {
-    return { words: {}, cats: {}, value: {}, learned: {}, actions: {}, titleMarks: {}, clicks: 0 };
-}
+/** 口味按倍数放大词库权重：明确的词点几次就到隐藏线，泛用词最多变淡。 */
+const EVIDENCE_BOOST_MAX = 2.5;
+const EVIDENCE_CAT_SPAN = { up: 14, down: 24 };
+const EVIDENCE_WORD_SPAN = { up: 8, down: 12 };
+/** 权重到这么低的是「儿子」「女子」一类泛用词，不跟着分类口味放大，免得牵连无关标题 */
+const GENERIC_WEIGHT = 2;
+/** 手动点过的标题实词至少算这么重，点一个就变淡，同题点中两个就隐藏 */
+const MARKED_EVIDENCE = 6;
+/** 只保留最近这么多张卡片的反馈 */
+const TASTE_ACTION_LIMIT = 400;
 
 export function tasteEnabled() {
     return !!menuValue('menu_noiseScore') && menuValue('menu_noiseTaste') !== false;
@@ -59,22 +66,40 @@ export function tasteScorePrefs() {
         value: {},
         learned: prefs.learned,
         actions: {},
+        titleMarks: prefs.titleMarks,
         clicks: 0,
     };
+}
+
+function boostOf(delta, span) {
+    return delta / (delta > 0 ? span.up : span.down);
+}
+
+/** 词库里一个词此刻值多少证据 */
+export function tasteEvidence(prefs, catId, word, base) {
+    if (!prefs) return base;
+    const boost = 1
+        + (base > GENERIC_WEIGHT ? boostOf(tasteDelta(prefs.cats, catId), EVIDENCE_CAT_SPAN) : 0)
+        + boostOf(tasteDelta(prefs.words, word), EVIDENCE_WORD_SPAN);
+    return markedEvidence(prefs, word, base * Math.max(0, Math.min(EVIDENCE_BOOST_MAX, boost)));
+}
+
+export function markedEvidence(prefs, word, w) {
+    const marks = titleWordTagsEnabled() && prefs.titleMarks;
+    return marks && marks[word] ? Math.max(MARKED_EVIDENCE, w) : w;
 }
 
 export function getTastePrefs() {
     if (runtime.tasteCache) return runtime.tasteCache;
     runtime.tasteCache = readTaste();
-    runtime.learnedWords = Object.keys(runtime.tasteCache.learned || {});
     return runtime.tasteCache;
 }
 
 export async function saveTastePrefs(data) {
     runtime.tasteCache = data;
-    runtime.learnedWords = Object.keys(data.learned || {});
+    refreshLearnedWords();
+    syncJiebaUserDict();
     await persistTaste(data);
-    if (jiebaReady) syncJiebaUserDict();
 }
 
 export function clampTaste(n, range) {
@@ -95,20 +120,17 @@ export function bumpTasteEntry(map, key, field, fieldDelta, step, range) {
 /**
  * 计算本轮 delta 增量。
  * - 标题词 × TASTE_TITLE_MUL
- * - 正向学习（sign>0）按已有 |delta| 方向衰减
- * - 撤销（sign<0）用未衰减步长，尽量把一次切换撤干净
+ * - 按已有 |delta| 方向衰减
  */
-export function scaleTasteStep(base, curDelta, sign, titleHit) {
+export function scaleTasteStep(base, curDelta, titleHit) {
     if (!base) return 0;
     const mul = titleHit ? TASTE_TITLE_MUL : 1;
     let directed = base * mul;
-    if (sign > 0) {
-        const progress = directed > 0 ? Math.max(0, curDelta || 0) : Math.max(0, -(curDelta || 0));
-        directed /= 1 + progress / TASTE_DIMINISH_SPAN;
-    }
+    const progress = directed > 0 ? Math.max(0, curDelta || 0) : Math.max(0, -(curDelta || 0));
+    directed /= 1 + progress / TASTE_DIMINISH_SPAN;
     let step = Math.round(directed);
     if (step === 0) step = directed > 0 ? 1 : -1;
-    return step * sign;
+    return step;
 }
 
 export function tasteActionBases(like) {
@@ -127,29 +149,53 @@ export function tasteActionBases(like) {
         };
 }
 
-export function applyTasteSignals(prefs, signals, action, sign) {
-    const like = action === 'like';
-    const field = like ? 'like' : 'dislike';
+const TASTE_RANGES = {
+    words: TASTE_WORD_RANGE,
+    cats: TASTE_CAT_RANGE,
+    value: TASTE_VALUE_RANGE,
+    learned: TASTE_LEARNED_RANGE,
+};
+
+/** 记下一张卡片的喜欢 / 不感兴趣，并存好每个词实际加了多少，撤销时原样退回。 */
+export function applyCardAction(prefs, key, signals, action) {
+    revertCardAction(prefs, key);
     const titleBoost = new Set(signals.titleWords || []);
-    const bases = tasteActionBases(like);
-    const stepOf = (map, key, base, useTitle) => {
-        const cur = map && map[key] ? Number(map[key].delta) || 0 : 0;
-        return scaleTasteStep(base, cur, sign, !!(useTitle && titleBoost.has(key)));
+    const bases = tasteActionBases(action === 'like');
+    const steps = [];
+    const learn = (map, words, base) => {
+        for (const word of words) {
+            const before = tasteDelta(prefs[map], word);
+            const step = scaleTasteStep(base, before, map !== 'cats' && titleBoost.has(word));
+            bumpTasteEntry(prefs[map], word, action, 1, step, TASTE_RANGES[map]);
+            steps.push([map, word, tasteDelta(prefs[map], word) - before]);
+        }
     };
-    if (!prefs.learned || typeof prefs.learned !== 'object') prefs.learned = {};
-    for (const word of signals.noiseWords) {
-        bumpTasteEntry(prefs.words, word, field, sign, stepOf(prefs.words, word, bases.word, true), TASTE_WORD_RANGE);
-    }
-    for (const id of signals.cats) {
-        bumpTasteEntry(prefs.cats, id, field, sign, stepOf(prefs.cats, id, bases.cat, false), TASTE_CAT_RANGE);
-    }
-    for (const word of signals.valueWords) {
-        bumpTasteEntry(prefs.value, word, field, sign, stepOf(prefs.value, word, bases.value, true), TASTE_VALUE_RANGE);
-    }
-    for (const word of signals.learned || []) {
-        bumpTasteEntry(prefs.learned, word, field, sign, stepOf(prefs.learned, word, bases.learned, true), TASTE_LEARNED_RANGE);
-    }
+    learn('words', signals.noiseWords, bases.word);
+    learn('cats', signals.cats, bases.cat);
+    learn('value', signals.valueWords, bases.value);
+    learn('learned', signals.learned, bases.learned);
     trimLearnedMap(prefs.learned);
+    prefs.actions[key] = action;
+    prefs.steps[key] = steps;
+    prefs.clicks += 1;
+    for (const old of Object.keys(prefs.actions).slice(0, -TASTE_ACTION_LIMIT)) {
+        delete prefs.actions[old];
+        delete prefs.steps[old];
+    }
+}
+
+export function revertCardAction(prefs, key) {
+    const action = prefs.actions[key];
+    if (!action) return false;
+    for (const [map, word, step] of prefs.steps[key] || []) {
+        // 用户可能已在设置页删掉这个词
+        if (!prefs[map][word]) continue;
+        bumpTasteEntry(prefs[map], word, action, -1, -step, TASTE_RANGES[map]);
+    }
+    delete prefs.actions[key];
+    delete prefs.steps[key];
+    prefs.clicks = Math.max(0, prefs.clicks - 1);
+    return true;
 }
 
 function trimLearnedMap(learned) {
@@ -199,11 +245,11 @@ export function toggleTitleWord(word) {
     let fieldDelta = 1;
     if (inLex) {
         const cur = prefs.words[key] ? Number(prefs.words[key].delta) || 0 : 0;
-        step = scaleTasteStep(TASTE_WORD_DISLIKE, cur, 1, true);
+        step = scaleTasteStep(TASTE_WORD_DISLIKE, cur, true);
         bumpTasteEntry(prefs.words, key, 'dislike', fieldDelta, step, TASTE_WORD_RANGE);
     } else {
         const cur = prefs.learned[key] ? Number(prefs.learned[key].delta) || 0 : 0;
-        step = scaleTasteStep(TASTE_LEARNED_DISLIKE, cur, 1, true);
+        step = scaleTasteStep(TASTE_LEARNED_DISLIKE, cur, true);
         const have = ((prefs.learned[key] && prefs.learned[key].like) || 0) + ((prefs.learned[key] && prefs.learned[key].dislike) || 0);
         fieldDelta = have >= TASTE_LEARNED_MIN ? 1 : TASTE_LEARNED_MIN;
         bumpTasteEntry(prefs.learned, key, 'dislike', fieldDelta, step, TASTE_LEARNED_RANGE);
@@ -226,11 +272,22 @@ export function tasteDelta(map, key) {
     return item ? Number(item.delta) || 0 : 0;
 }
 
-export function refreshLearnedWords() {
-    runtime.learnedWords = (tasteEnabled() || titleWordTagsEnabled())
-        ? Object.keys(getTastePrefs().learned || {})
-        : [];
+/**
+ * 至少出现两次的新词才写进结巴词典，免得一次切错就一直跟着错。
+ * 标题实词点一次会记 TASTE_LEARNED_MIN 次好让分数立刻生效，这里仍只算一次。
+ */
+function learnedDictWords(prefs) {
+    const marks = prefs.titleMarks || {};
+    return Object.keys(prefs.learned || {}).filter(word => {
+        const item = prefs.learned[word];
+        const mark = marks[word];
+        const extra = mark && !mark.lexicon ? Math.max(0, mark.fieldDelta - 1) : 0;
+        return (item.like || 0) + (item.dislike || 0) - extra >= TASTE_LEARNED_MIN;
+    });
 }
 
-refreshLearnedWords();
-void invalidateNoise;
+export function refreshLearnedWords() {
+    runtime.learnedWords = (tasteEnabled() || titleWordTagsEnabled())
+        ? learnedDictWords(getTastePrefs())
+        : [];
+}
