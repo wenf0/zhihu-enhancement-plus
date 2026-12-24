@@ -12,6 +12,9 @@
 | `../public/icons/icon-48.png` | 管理页图标 |
 | `../public/icons/icon-128.png` | 商店列表图标（必传） |
 | `icon-source.png` | 高清源图 |
+| `logo.svg` | 图标矢量源文件，导出 48 和 1024 像素 |
+| `logo-16.svg` | 16 像素专用，已对齐像素 |
+| `logo-store.svg` | 128 像素专用，四周留透明边 |
 | `screenshot-1280x800.png` | 旧宣传图（v2.3.0 口味学习页）。新图确认前先留着 |
 | `02-welcome.png` | 第 2 张：首次引导页 |
 | `05-filter.png` | 第 5 张：设置页「过滤」 |
