@@ -8,6 +8,7 @@ import {
 } from './collapse';
 import { blockUsers } from './block-users';
 import { blockKeywords } from './noise-ui';
+import { scheduleHealthCheck } from './health';
 import { blockType, blockYanXuan, blockHotOther } from './block-types';
 import {
     fullWidthLayout, lowProfileMode, blankTitleAndFavicon, removeLogin, cleanTitles,
@@ -43,6 +44,7 @@ export function boot() {
     bindSideGestures();
 
     window.addEventListener('urlchange', () => {
+        scheduleHealthCheck();
         const p = page();
         if (p.isQuestion && !p.isQuestionWaiting && !p.isAnswer) {
             setTimeout(() => {
@@ -84,6 +86,7 @@ export function boot() {
 
 export function start() {
     const p = page();
+    scheduleHealthCheck();
     if (menuValue('menu_lowProfile') || menuValue('menu_cleanSearch')) bindEmptySearchPlaceholder();
     removeHighlightLink();
     enhanceMediaAndLinks();

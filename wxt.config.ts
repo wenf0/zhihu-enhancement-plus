@@ -16,7 +16,7 @@ export default defineConfig({
   }),
   manifest: {
     name: '知乎增强优化',
-    description: '噪音评分过滤、喜欢/不感兴趣回写权重、低饱和阅读、屏蔽与信息流整理。',
+    description: '让知乎信息流安静下来：不想看的话题自动变淡，点几次「不感兴趣」就会越来越准。数据只留在本机。',
     version: EXT_VERSION,
     permissions: ['storage'],
     host_permissions: ['*://*.zhihu.com/*'],
